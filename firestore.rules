@@ -1,0 +1,43 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function signed(){return request.auth != null;}
+  function uid(){return request.auth.uid;}
+  function member(room){
+   return signed() && (room == uid() || exists(/databases/$(database)/documents/rooms/$(room)/members/$(uid())));
+  }
+  function alive(data){
+   return ('created' in data && data.created + duration.value(5,'m') > request.time)
+    || ('until' in data && data.until > request.time);
+  }
+  match /rooms/{room}{
+   allow get: if member(room);
+   allow create,update: if member(room) && request.resource.data.keys().hasOnly(['tasks','dates','flags','rounds']);
+   match /members/{person}{
+    allow get: if signed() && uid()==person;
+    allow create: if signed() && uid()==person && request.resource.data.keys().hasOnly(['pin'])
+      && get(/databases/$(database)/documents/pins/$(request.resource.data.pin)).data.room==room
+      && alive(get(/databases/$(database)/documents/pins/$(request.resource.data.pin)).data)
+      && !existsAfter(/databases/$(database)/documents/pins/$(request.resource.data.pin));
+   }
+  }
+  match /pins/{pin}{
+   allow get: if signed() && (resource==null || alive(resource.data));
+   allow create: if signed() && pin.matches('[A-Z0-9]{12}') && member(request.resource.data.room)
+    && ((request.resource.data.keys().hasOnly(['room','created']) && request.resource.data.created==request.time)
+     || (request.resource.data.keys().hasOnly(['room','until']) && request.resource.data.until<=request.time+duration.value(5,'m')));
+   allow delete: if signed() && (member(resource.data.room) ||
+    getAfter(/databases/$(database)/documents/rooms/$(resource.data.room)/members/$(uid())).data.pin==pin);
+  }
+  match /links/{id}{
+   allow read: if signed() && (resource.data.shared==true || member(resource.data.room));
+   allow create,update: if member(request.resource.data.room) && (resource==null || resource.data.room==request.resource.data.room)
+    && request.resource.data.keys().hasOnly(['room','shared','title','course','lesson','url','version'])
+    && request.resource.data.url.matches('https://(drive|docs)[.]google[.]com/.*')
+    && request.resource.data.url.size()<=2048 && request.resource.data.title is string && request.resource.data.title.size()<=120
+    && request.resource.data.course is string && request.resource.data.lesson is string && request.resource.data.shared is bool
+    && request.resource.data.version is int;
+   allow delete: if member(resource.data.room);
+  }
+ }
+}
